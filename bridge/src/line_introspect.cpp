@@ -2,6 +2,7 @@
 
 #include "a11y_log.h"
 #include "line_strings.h"
+#include "message_links.h"
 #include "text_capture.h"
 
 #include <QtCore/QDir>
@@ -241,6 +242,7 @@ const LabelTranslations kLabels[] = {
 	{ "Show the sender's profile", "แสดงโปรไฟล์ผู้ส่ง", "送信者のプロフィールを表示", "查看发送者的个人资料", "查看傳送者的個人資料" },
 	{ "Transcribe voice message", "แปลงเสียงเป็นข้อความ", "ボイスメッセージを文字に起こす", "将语音消息转为文字", "將語音訊息轉為文字" },
 	{ "Transcribe video", "ถอดเสียงวิดีโอเป็นข้อความ", "動画の音声を文字に起こす", "将视频语音转为文字", "將影片語音轉為文字" },
+	{ "Choose a link to open", "เลือกลิงก์ที่จะเปิด", "開くリンクを選択", "选择要打开的链接", "選擇要開啟的連結" },
 	{ "Download video from YouTube", "ดาวน์โหลดวิดีโอจาก YouTube", "YouTube から動画をダウンロード", "从 YouTube 下载视频", "從 YouTube 下載影片" },
 	{ "%1 new", "ใหม่ %1", "新着 %1", "%1 条新消息", "%1 則新訊息" },
 	{ "Country code %1", "รหัสประเทศ %1", "国番号 %1", "国家代码 %1", "國碼 %1" },
@@ -744,42 +746,7 @@ int boolProp(const QObject *o, const char *name)
 
 QString firstWebAddress(const QStringList &lines)
 {
-	// (Thai text may follow an address without a space.)
-	static const QRegularExpression address(QStringLiteral("(?:https?://|www\\.)[^\\s<>\"\\x{0E00}-\\x{0E7F}]+"),
-	                                        QRegularExpression::CaseInsensitiveOption);
-	static const QRegularExpression continuation(QStringLiteral("^[^\\s<>\"\\x{0E00}-\\x{0E7F}]+$"));
-	static const QRegularExpression urlPart(QStringLiteral("[/?=&%#_.\\-\\d]"));
-	for (qsizetype i = 0; i < lines.size(); ++i) {
-		const QString line = lines[i].trimmed();
-		const QRegularExpressionMatch m = address.match(line);
-		if (!m.hasMatch())
-			continue;
-		QString url = m.captured(0);
-		// LINE wraps a long address after "/" or anywhere ("https://drive.google.com/drive/",
-		// "mobile/folders/", "1IafGq...STD", "Gj?usp=sharing"): the rest is the next lines without
-		// spaces that look like part of an address (a lone word after a short address is not).
-		if (m.capturedEnd(0) == line.size()) {
-			for (qsizetype j = i + 1; j < lines.size(); ++j) {
-				const QString next = lines[j].trimmed();
-				if (!continuation.match(next).hasMatch() || !urlPart.match(next).hasMatch())
-					break;
-				url += next;
-			}
-		}
-		// Punctuation after an address belongs to the sentence.
-		while (!url.isEmpty()) {
-			const QChar last = url.back();
-			if (QStringLiteral(".,;:!?'”’").contains(last)
-			    || (last == u')' && url.count(u'(') < url.count(u')')))
-				url.chop(1);
-			else
-				break;
-		}
-		if (url.startsWith(QLatin1StringView("www."), Qt::CaseInsensitive))
-			url.prepend(QLatin1StringView("http://"));
-		return url;
-	}
-	return QString();
+	return webAddresses(lines).value(0);
 }
 
 bool isYouTubeAddress(const QString &url)
@@ -795,15 +762,9 @@ bool isYouTubeAddress(const QString &url)
 
 QString firstYouTubeAddress(const QStringList &lines)
 {
-	static const QRegularExpression start(QStringLiteral("(?:https?://|www\\.)"), QRegularExpression::CaseInsensitiveOption);
-	for (qsizetype i = 0; i < lines.size(); ++i) {
-		auto it = start.globalMatch(lines[i]);
-		while (it.hasNext()) {
-			const QRegularExpressionMatch m = it.next();
-			const QString url = firstWebAddress(QStringList { lines[i].mid(m.capturedStart(0)) } + lines.mid(i + 1));
-			if (isYouTubeAddress(url))
-				return url;
-		}
+	for (const QString &url : webAddresses(lines)) {
+		if (isYouTubeAddress(url))
+			return url;
 	}
 	return QString();
 }

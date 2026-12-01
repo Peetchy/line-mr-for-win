@@ -1,5 +1,11 @@
 # What's new in LINE MR
 
+## Version 0.6.3
+
+- Links in messages (#32): Enter or Space now opens the whole address as LINE has it, also for long addresses LINE wraps over several lines (Google Drive links opened a cut address before) and for messages taller than the window. A message with more than one link shows a menu of its links: choose one with the arrows and Enter, or press its number.
+- Photos and files in groups and OpenChats: Enter or Space opens them again and the Applications key opens the photo's or file's own menu (LINE MR clicked the sender's name above the message instead).
+- Messages: Enter or Space plays voice messages and videos also when LINE MR does not recognise how LINE drew them (it now asks LINE's own text), opens "See more" of long messages again, and the menu of photo and video messages reads its items with the arrows.
+
 ## Version 0.6.2
 
 - Settings: the LINE MR category now shows only the main switches. The details (focus highlight colour and width, speech model, own model file, language, YouTube notice and module, bridge) are under the new button **Advanced settings...**; they are saved with OK in NVDA's settings as before.

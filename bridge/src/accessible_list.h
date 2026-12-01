@@ -102,9 +102,10 @@ public:
 	// Space / Enter on a long message: clicks its "See more" (ดูเพิ่มเติม) link, which shows the
 	// whole text. False if the current row has none.
 	bool openSeeMore();
-	// Space / Enter on a message with a web address (a link preview, a text with a link): opens the
-	// first one in the user's default browser (clicking LINE's preview card did nothing). False if
-	// the row shows no web address.
+	// Space / Enter on a message with a web address (a link preview, a text with a link): opens it in
+	// the user's default browser (clicking LINE's preview card did nothing); with several, a menu
+	// lets the user choose one. Addresses come from LINE's own text of the row when it has one (whole
+	// addresses), else from the drawn lines. False if the row has no web address.
 	bool openLink();
 	// Space / Enter on a voice message, video, file, photo or location: clicks where a mouse user
 	// would (play / pause button, video play button, the file's bubble, the picture), so LINE plays

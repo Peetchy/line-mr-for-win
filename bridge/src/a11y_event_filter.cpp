@@ -1870,11 +1870,33 @@ private:
 			}
 			if (!items.isEmpty())
 				focusMenuItem(items.first());
+			else
+				focusFirstMenuItemLater(guard, 1);
 			static int logged = 0;
 			QWidget *now = QApplication::focusWidget();
 			if (logged++ < 5)
 				a11yLog("[menu] focused first of %d items; focus now %s", int(items.size()),
 				        now ? now->metaObject()->className() : "-");
+		});
+	}
+
+	// LINE fills some menus (photo and video messages) later than 50 ms after showing them: without
+	// a focused item the arrows stayed in the message list and nothing was read. Retries for ~1 s.
+	static void focusFirstMenuItemLater(QPointer<QWidget> menu, int attempt)
+	{
+		QTimer::singleShot(100, qApp, [menu, attempt] {
+			if (!menu || !menu->isVisible() || contextMenuOf(QApplication::focusWidget()) == menu)
+				return;
+			const QList<QWidget *> items = menuItems(menu);
+			if (!items.isEmpty()) {
+				a11yLog("[menu] %d items appeared after %d ms: focusing the first", int(items.size()), 50 + attempt * 100);
+				focusMenuItem(items.first());
+				return;
+			}
+			if (attempt < 10)
+				focusFirstMenuItemLater(menu, attempt + 1);
+			else
+				a11yLog("[menu] %s still has no items after 1 s", menu->metaObject()->className());
 		});
 	}
 

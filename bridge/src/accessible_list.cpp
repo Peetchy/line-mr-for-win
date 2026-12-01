@@ -9,6 +9,7 @@
 #include "line_introspect.h"
 #include "voice_bubble.h"
 #include "message_direction.h"
+#include "message_links.h"
 #include "qt_signal_utils.h"
 #include "text_capture.h"
 
@@ -297,10 +298,10 @@ bool isReceipt(const QString &text)
 	return pattern.match(text.trimmed()).hasMatch();
 }
 
-// "ขนาด 2.6MB" / "Size: 388 KB" under a file's name.
+// "ขนาด 2.6MB" / "Size: 388 KB" under a file's name (ja / zh spellings assumed, not seen).
 bool isFileSize(const QString &text)
 {
-	static const QRegularExpression pattern(QStringLiteral("^(ขนาด|Size:?)\\s*[\\d.,]+\\s*(B|KB|MB|GB)$"),
+	static const QRegularExpression pattern(QStringLiteral("^(ขนาด|Size|サイズ|大小|文件大小|檔案大小)\\s*[:：]?\\s*[\\d.,]+\\s*(B|KB|MB|GB)$"),
 	                                        QRegularExpression::CaseInsensitiveOption);
 	return pattern.match(text.trimmed()).hasMatch();
 }
@@ -580,6 +581,101 @@ const char *messageKind(const CaptureResult &cap, const QRect &rowRect, bool fil
 	if (playButton)
 		return "Video";
 	return frame ? "Photo" : nullptr;
+}
+
+// The kind LINE's own text of the row names (LINE 26.6+: "Moss, รูป, 9.00 น.", "ไฟล์, <name>",
+// "ข้อความวิดีโอ, ..."), for rows whose drawing messageKind() cannot place (group layouts, other
+// display scales). Only photos, files, videos and voice messages; nullptr otherwise. Japanese /
+// Chinese words for files, videos and voice messages are assumed, not seen.
+const char *nativeMessageKind(const QModelIndex &idx)
+{
+	const QString native = nativeMessageText(idx.data(Qt::AccessibleTextRole));
+	if (native.isEmpty())
+		return nullptr;
+	static const QStringList photo = { QStringLiteral("Photo"), QStringLiteral("รูป"), QStringLiteral("写真"),
+		                               QStringLiteral("照片"), QStringLiteral("图片"), QStringLiteral("圖片") };
+	static const QStringList file = { QStringLiteral("File"), QStringLiteral("Files"), QStringLiteral("ไฟล์"),
+		                              QStringLiteral("ファイル"), QStringLiteral("文件"), QStringLiteral("檔案") };
+	static const QStringList video = { QStringLiteral("Video message"), QStringLiteral("ข้อความวิดีโอ"),
+		                               QStringLiteral("動画"), QStringLiteral("视频"), QStringLiteral("影片") };
+	static const QStringList voice = { QStringLiteral("Voice message"), QStringLiteral("ข้อความเสียง"),
+		                               QStringLiteral("ボイスメッセージ"), QStringLiteral("语音消息"), QStringLiteral("語音訊息") };
+	// The kind is the first or (after the sender's name) the second field.
+	const QStringList fields = native.split(QStringLiteral(", "));
+	for (qsizetype i = 0; i < qMin<qsizetype>(2, fields.size()); ++i) {
+		if (photo.contains(fields.at(i)))
+			return "Photo";
+		if (file.contains(fields.at(i)))
+			return "File";
+		if (video.contains(fields.at(i)))
+			return "Video";
+		if (voice.contains(fields.at(i)))
+			return "Voice message";
+	}
+	return nullptr;
+}
+
+// messageKind(), else what LINE's own text says (nativeMessageKind()).
+const char *messageKindOf(const QModelIndex &idx, const CaptureResult &cap, const QRect &rowRect, bool fileSize,
+                          QRectF *lengthBubble)
+{
+	if (const char *kind = messageKind(cap, rowRect, fileSize, lengthBubble))
+		return kind;
+	const char *kind = nativeMessageKind(idx);
+	if (kind)
+		a11yLog("[kind] row %d: \"%s\" from LINE's text (not recognised in the drawing)", idx.row(), kind);
+	return kind;
+}
+
+// Where a mouse user clicks a photo or a file (row coordinates): the largest picture, or the bubble
+// holding the file's icon / size. Null for other kinds, or if nothing of the kind was drawn.
+QPointF kindContentPoint(const CaptureResult &cap, const QRect &rowRect, const char *kind)
+{
+	if (!kind)
+		return QPointF();
+	auto avatar = [](const QRectF &r) { return r.width() >= 30 && r.width() <= 45 && r.height() <= 45 && r.left() < 20; };
+	auto usable = [&rowRect, &avatar](const QRectF &r) {
+		return r.top() >= -4 && r.width() < rowRect.width() - 20 && !avatar(r);
+	};
+	if (qstrcmp(kind, "Photo") == 0 || qstrcmp(kind, "Photos") == 0) {
+		QRectF best;
+		for (const PaintedImage &pi : cap.images) {
+			const QRectF &r = pi.rect;
+			if (usable(r) && r.width() >= 48 && r.height() >= 48 && (pi.clipped || !pi.alpha)
+			    && r.width() * r.height() > best.width() * best.height())
+				best = r;
+		}
+		return best.isEmpty() ? QPointF() : best.center();
+	}
+	if (qstrcmp(kind, "File") == 0) {
+		QRectF mark;
+		for (const PaintedImage &icon : cap.images) {
+			if (icon.icon == QLatin1StringView("file") && usable(icon.rect)) {
+				mark = icon.rect;
+				break;
+			}
+		}
+		if (mark.isEmpty()) {
+			for (const CapturedText &it : cap.items) {
+				if (isFileSize(cleanText(it.text))) {
+					mark = QRectF(it.pos - QPointF(0, 4), QSizeF(qMax<qreal>(it.width, 1), 1));
+					break;
+				}
+			}
+		}
+		if (mark.isEmpty())
+			return QPointF();
+		// The smallest bubble around it (not the row's background).
+		QRectF bubble;
+		for (const PaintedImage &pi : cap.images) {
+			const QRectF &r = pi.rect;
+			if (usable(r) && r.width() >= 80 && r.contains(mark.center())
+			    && (bubble.isEmpty() || r.width() * r.height() < bubble.width() * bubble.height()))
+				bubble = r;
+		}
+		return bubble.isEmpty() ? mark.center() : bubble.center();
+	}
+	return QPointF();
 }
 
 // A row of a chat's search results (ChatSearchResultWindow): the sender and the date on the first
@@ -1207,21 +1303,53 @@ void sendContextClick(QWidget *target, QPointF local)
 	QCoreApplication::sendEvent(target, &menu);
 }
 
+// In groups and OpenChats LINE draws the sender's name above a received message, on a filled shape
+// of its own; a click there is not on the message (Enter did nothing, the Applications key got no
+// photo / file menu). The message starts at the top of its first bubble or picture (row
+// coordinates); text whose baseline lies above it is the name. -1e9 if nothing was drawn.
+qreal messageTop(const CaptureResult &cap, const QRect &rowRect)
+{
+	qreal top = 1e9;
+	for (const PaintedImage &pi : cap.images) {
+		const QRectF &r = pi.rect;
+		const bool avatar = r.width() >= 30 && r.width() <= 45 && r.height() <= 45 && r.left() < 20;
+		if (r.top() >= -4 && r.width() >= 40 && r.height() >= 24 && r.width() < rowRect.width() - 20 && !avatar)
+			top = qMin(top, r.top());
+	}
+	return top < 1e9 ? top : -1e9;
+}
+
+// A shape or picture that holds the sender's name (text above messageTop()) and is no taller than a
+// line of it.
+bool aroundSenderName(const CaptureResult &cap, const QRectF &r, qreal top)
+{
+	if (r.height() > 30)
+		return false;
+	for (const CapturedText &it : cap.items) {
+		if (it.pos.y() <= top && !cleanText(it.text).isEmpty() && r.adjusted(-2, -2, 2, 2).contains(it.pos))
+			return true;
+	}
+	return false;
+}
+
 // Where a mouse user right-clicks a message (row coordinates): its bubble or picture (an image with
 // text inside, else the largest image or shape that is neither the row's background nor the
 // avatar), else its first line of text. Null if the row drew nothing of the kind.
 QPointF messageContentPoint(const CaptureResult &cap, const QRect &rowRect)
 {
-	auto textInside = [&cap](const QRectF &r) {
+	const qreal top = messageTop(cap, rowRect);
+	auto textInside = [&cap, top](const QRectF &r) {
 		for (const CapturedText &it : cap.items) {
-			if (!it.text.trimmed().isEmpty() && !isTimeOrReceipt(cleanText(it.text)) && r.contains(it.pos))
+			if (!it.text.trimmed().isEmpty() && !isTimeOrReceipt(cleanText(it.text)) && it.pos.y() > top
+			    && r.contains(it.pos))
 				return true;
 		}
 		return false;
 	};
-	auto candidate = [&rowRect](const QRectF &r) {
+	auto candidate = [&rowRect, &cap, top](const QRectF &r) {
 		const bool avatar = r.width() >= 30 && r.width() <= 45 && r.height() <= 45 && r.left() < 20;
-		return r.top() >= -4 && r.width() >= 16 && r.height() >= 16 && r.width() < rowRect.width() - 20 && !avatar;
+		return r.top() >= -4 && r.width() >= 16 && r.height() >= 16 && r.width() < rowRect.width() - 20 && !avatar
+		    && !aroundSenderName(cap, r, top);
 	};
 	QRectF best;
 	bool bestHasText = false;
@@ -1242,17 +1370,18 @@ QPointF messageContentPoint(const CaptureResult &cap, const QRect &rowRect)
 		return best.center();
 	for (const CapturedText &it : cap.items) {
 		const QString t = cleanText(it.text);
-		if (!t.isEmpty() && !isTimeOrReceipt(t))
+		if (!t.isEmpty() && !isTimeOrReceipt(t) && it.pos.y() > top)
 			return it.pos + QPointF(qMin<qreal>(it.width / 2, 12), -4);
 	}
 	return QPointF();
 }
 
-// Where to right-click a message (row coordinates), best first: messageContentPoint(), then the other
+// Where to right-click a message (row coordinates), best first: `first` (if given: the photo or
+// file itself, kindContentPoint()), messageContentPoint(), then the other
 // pictures, bubbles and icons drawn for it (largest first), then its lines of text. LINE shows the
 // message's menu only over the part its row reacts to (for voice messages and files that was not
 // always the point messageContentPoint() chose), the chat background's menu elsewhere.
-QList<QPointF> messageMenuPoints(const CaptureResult &cap, const QRect &rowRect)
+QList<QPointF> messageMenuPoints(const CaptureResult &cap, const QRect &rowRect, const QPointF &first = QPointF())
 {
 	QList<QPointF> points;
 	auto add = [&points](const QPointF &p) {
@@ -1264,11 +1393,14 @@ QList<QPointF> messageMenuPoints(const CaptureResult &cap, const QRect &rowRect)
 		}
 		points << p;
 	};
+	add(first);
 	add(messageContentPoint(cap, rowRect));
+	const qreal top = messageTop(cap, rowRect);
 	QList<QRectF> parts;
-	auto consider = [&parts, &rowRect](const QRectF &r) {
+	auto consider = [&parts, &rowRect, &cap, top](const QRectF &r) {
 		const bool avatar = r.width() >= 30 && r.width() <= 45 && r.height() <= 45 && r.left() < 20;
-		if (r.top() >= -4 && r.width() >= 8 && r.height() >= 8 && r.width() < rowRect.width() - 20 && !avatar)
+		if (r.top() >= -4 && r.width() >= 8 && r.height() >= 8 && r.width() < rowRect.width() - 20 && !avatar
+		    && !aroundSenderName(cap, r, top))
 			parts << r;
 	};
 	for (const PaintedImage &pi : cap.images)
@@ -1281,7 +1413,7 @@ QList<QPointF> messageMenuPoints(const CaptureResult &cap, const QRect &rowRect)
 	for (const QRectF &r : std::as_const(parts))
 		add(r.center());
 	for (const CapturedText &it : cap.items) {
-		if (!cleanText(it.text).isEmpty())
+		if (!cleanText(it.text).isEmpty() && it.pos.y() > top)
 			add(it.pos + QPointF(qMin<qreal>(it.width / 2, 12), -4));
 	}
 	return points;
@@ -1439,24 +1571,24 @@ QStringList drawnLines(const CaptureResult &cap)
 	return lines;
 }
 
-// The YouTube address in a message: LINE's own text of the row first (LINE 26.6+: whole addresses,
-// not cut where LINE wraps the bubble; links may come as <a href='...'>), else the drawn lines of
-// `cap` (if given). "" if there is none.
+// The web addresses in a message: LINE's own text of the row first (LINE 26.6+: whole addresses,
+// not cut where LINE wraps the bubble, also when the row is taller than the list), else the drawn
+// lines of `cap` (if given). Empty if there is none.
+QStringList webAddressesOf(const QModelIndex &idx, const CaptureResult *cap)
+{
+	if (const QStringList links = messageLinks(idx.data(Qt::AccessibleTextRole).toString()); !links.isEmpty())
+		return links;
+	return cap ? webAddresses(drawnLines(*cap)) : QStringList();
+}
+
+// The YouTube address in a message (webAddressesOf()), or "".
 QString youTubeAddressOf(const QModelIndex &idx, const CaptureResult *cap)
 {
-	const QString raw = idx.data(Qt::AccessibleTextRole).toString();
-	if (!raw.isEmpty()) {
-		static const QRegularExpression href(QStringLiteral("href\\s*=\\s*['\"]([^'\"]+)['\"]"),
-		                                     QRegularExpression::CaseInsensitiveOption);
-		QStringList lines;
-		for (auto it = href.globalMatch(raw); it.hasNext();)
-			lines << cleanText(it.next().captured(1));
-		lines += nativeMessageText(raw).split(u'\n');
-		const QString url = firstYouTubeAddress(lines);
-		if (!url.isEmpty())
+	for (const QString &url : webAddressesOf(idx, cap)) {
+		if (isYouTubeAddress(url))
 			return url;
 	}
-	return cap ? firstYouTubeAddress(drawnLines(*cap)) : QString();
+	return QString();
 }
 
 struct ProfileOffer {
@@ -2690,8 +2822,16 @@ bool LineAccessibleList::openSeeMore()
 	const CaptureResult cap = captureRegionText(v->viewport(), r);
 	if (cap.skipped)
 		return false;
+	// The link alone, or with LINE's ellipsis / arrow drawn in the same run ("... ดูเพิ่มเติม").
+	auto isSeeMore = [](const QString &text) {
+		for (const QString &word : kSeeMore) {
+			if (text == word || (text.size() <= word.size() + 5 && (text.endsWith(word) || text.startsWith(word))))
+				return true;
+		}
+		return false;
+	};
 	for (const CapturedText &it : cap.items) {
-		if (!kSeeMore.contains(cleanText(it.text)))
+		if (!isSeeMore(cleanText(it.text)))
 			continue;
 		// Text positions are baselines: click a little above, in the middle of the word.
 		const QPointF inRow(it.pos.x() + qMax<qreal>(it.width, 8) / 2, it.pos.y() - 5);
@@ -2742,19 +2882,53 @@ bool LineAccessibleList::openLink()
 	if (!v || !v->model() || row < 0)
 		return false;
 	const QModelIndex idx = v->model()->index(row, 0, v->rootIndex());
+	// LINE's own text needs no drawing: a row LINE is painting, or one taller than the list, still
+	// gives its links.
+	QStringList urls = webAddressesOf(idx, nullptr);
+	const bool native = !urls.isEmpty();
 	v->scrollTo(idx);
 	const QRect r = v->visualRect(idx);
-	const CaptureResult cap = captureRegionText(v->viewport(), r);
-	if (cap.skipped)
+	if (urls.isEmpty()) {
+		const CaptureResult cap = captureRegionText(v->viewport(), r);
+		if (cap.skipped) {
+			a11yLog("[keyboard] message row %d: not drawn yet, no link read", row);
+			return false;
+		}
+		urls = webAddressesOf(idx, &cap);
+	}
+	if (urls.isEmpty())
 		return false;
-	const QString url = firstWebAddress(drawnLines(cap));
-	if (url.isEmpty())
-		return false;
-	const bool opened = openInBrowser(url);
-	// The address may be private: the log names only its host.
-	a11yLog("[keyboard] link in message row %d (%s): %s", row, qUtf8Printable(QUrl(url).host()),
-	        opened ? "opened in the browser" : "Windows refused to open it");
-	return opened;
+	// The addresses may be private: the log names only their hosts.
+	QStringList hosts;
+	for (const QString &url : std::as_const(urls))
+		hosts << QUrl(url).host();
+	a11yLog("[keyboard] message row %d: %d link(s) from %s: %s", row, int(urls.size()),
+	        native ? "LINE's text" : "the drawn row", qUtf8Printable(hosts.join(QStringLiteral(", "))));
+	if (urls.size() == 1) {
+		const bool opened = openInBrowser(urls.first());
+		a11yLog("[keyboard] link in message row %d (%s): %s", row, qUtf8Printable(hosts.first()),
+		        opened ? "opened in the browser" : "Windows refused to open it");
+		return opened;
+	}
+	// Several links: the user chooses (issue #32). Focus returns to the message when the menu closes.
+	auto *menu = new QMenu(v);
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	menu->setAccessibleName(label("Choose a link to open"));
+	for (qsizetype i = 0; i < urls.size(); ++i) {
+		const QString url = urls.at(i);
+		// 1-9 also choose by number.
+		QAction *action = menu->addAction(QStringLiteral("%1%2 %3").arg(i < 9 ? QStringLiteral("&") : QString()).arg(i + 1)
+		                                      .arg(linkMenuText(url)));
+		action->setToolTip(url);
+		QObject::connect(action, &QAction::triggered, v, [url, row] {
+			const bool opened = openInBrowser(url);
+			a11yLog("[keyboard] chosen link in message row %d (%s): %s", row, qUtf8Printable(QUrl(url).host()),
+			        opened ? "opened in the browser" : "Windows refused to open it");
+		});
+	}
+	menu->popup(v->viewport()->mapToGlobal(QRectF(r.intersected(v->viewport()->rect())).center().toPoint()));
+	menu->setActiveAction(menu->actions().value(0));
+	return true;
 }
 
 bool LineAccessibleList::openMessageContent()
@@ -2773,9 +2947,18 @@ bool LineAccessibleList::openMessageContent()
 	for (const CapturedText &it : cap.items)
 		fileSize = fileSize || isFileSize(cleanText(it.text));
 	QRectF bubble;
-	const char *kind = messageKind(cap, r, fileSize, &bubble);
-	if (!kind)
+	const char *kind = messageKindOf(idx, cap, r, fileSize, &bubble);
+	if (!kind) {
+		// For reports: what was drawn (sizes only, no text).
+		QStringList seen;
+		for (const PaintedImage &pi : cap.images)
+			seen << QStringLiteral("%1x%2@%3,%4%5").arg(pi.rect.width(), 0, 'f', 0).arg(pi.rect.height(), 0, 'f', 0)
+			            .arg(pi.rect.x(), 0, 'f', 0).arg(pi.rect.y(), 0, 'f', 0)
+			            .arg(pi.icon.isEmpty() ? QString() : u':' + pi.icon);
+		a11yLog("[keyboard] message row %d (%dx%d): kind not recognised; images %s", row, r.width(), r.height(),
+		        qPrintable(seen.mid(0, 12).join(u' ')));
 		return false;
+	}
 	auto isPlayIcon = [](const PaintedImage &icon) {
 		return icon.icon == QLatin1StringView("voice") || icon.icon == QLatin1StringView("video");
 	};
@@ -2790,6 +2973,24 @@ bool LineAccessibleList::openMessageContent()
 				break;
 			}
 		}
+		// Known from LINE's text only (the drawing was not recognised): LINE's play button is at the
+		// left end of the voice bubble.
+		if (point.isNull()) {
+			const qreal top = messageTop(cap, r);
+			QRectF voiceBubble;
+			for (const PaintedImage &pi : cap.images) {
+				const QRectF &b = pi.rect;
+				if (isPlayIcon(pi) && b.top() >= top - 2 && b.left() >= 20) {
+					point = b.center();
+					break;
+				}
+				if (b.top() >= top - 2 && b.height() >= 24 && b.height() < 80 && b.width() >= 60
+				    && b.width() < r.width() - 20 && (voiceBubble.isEmpty() || b.top() < voiceBubble.top()))
+					voiceBubble = b;
+			}
+			if (point.isNull() && !voiceBubble.isEmpty())
+				point = QPointF(voiceBubble.left() + qMin<qreal>(voiceBubble.height() * 0.6, 24), voiceBubble.center().y());
+		}
 	} else if (qstrcmp(kind, "Video") == 0) {
 		for (const PaintedImage &icon : cap.images) {
 			if (isPlayIcon(icon) && icon.rect.width() >= 20 && icon.rect.top() >= -4) {
@@ -2801,7 +3002,9 @@ bool LineAccessibleList::openMessageContent()
 			point = messageContentPoint(cap, r);
 	} else if (qstrcmp(kind, "File") == 0 || qstrcmp(kind, "Photo") == 0 || qstrcmp(kind, "Photos") == 0
 	           || qstrcmp(kind, "Location") == 0) {
-		point = messageContentPoint(cap, r);
+		point = kindContentPoint(cap, r, kind);
+		if (point.isNull())
+			point = messageContentPoint(cap, r);
 	} else if (qstrcmp(kind, "Sticker") == 0) {
 		// A sound sticker's speaker icon plays its sound again (user request). A click on the sticker
 		// itself opens the sticker window at its package: not done.
@@ -2819,8 +3022,10 @@ bool LineAccessibleList::openMessageContent()
 	} else {
 		return false; // emoji, calls: nothing to open
 	}
-	if (point.isNull())
+	if (point.isNull()) {
+		a11yLog("[keyboard] %s in message row %d: no place to click found", kind, row);
 		return false;
+	}
 	// A tall picture may reach past the viewport: click inside the part that is shown.
 	const QRectF shown = QRectF(r.intersected(v->viewport()->rect())).adjusted(1, 1, -1, -1);
 	if (shown.isEmpty())
@@ -3248,8 +3453,11 @@ bool LineAccessibleList::openRowMenu()
 	g_profileOffer.view = v;
 	g_profileOffer.index = idx;
 	g_profileOffer.side = rowSide(cap, r);
+	bool fileSize = false;
+	for (const CapturedText &it : cap.items)
+		fileSize = fileSize || isFileSize(cleanText(it.text));
 	QRectF bubble;
-	const char *kind = messageKind(cap, r, false, &bubble);
+	const char *kind = messageKindOf(idx, cap, r, fileSize, &bubble);
 	g_profileOffer.voice = kind && qstrcmp(kind, "Voice message") == 0;
 	g_profileOffer.video = kind && qstrcmp(kind, "Video") == 0;
 	if (messageSettings().youtube)
@@ -3261,7 +3469,7 @@ bool LineAccessibleList::openRowMenu()
 		g_profileOffer.noReaction = "Keep Memo";
 	}
 	g_profileOffer.at.start();
-	const QList<QPointF> points = messageMenuPoints(cap, r);
+	const QList<QPointF> points = messageMenuPoints(cap, r, kindContentPoint(cap, r, kind));
 	if (points.isEmpty())
 		return false;
 	tryRowMenu(v, idx, points, 0);
@@ -3936,7 +4144,7 @@ bool LineAccessibleList::saveMessage()
 		maxRight = qMax(maxRight, it.pos.x() + it.width);
 	}
 	QRectF bubble;
-	const char *found = messageKind(cap, r, fileSize, &bubble);
+	const char *found = messageKindOf(idx, cap, r, fileSize, &bubble);
 	const QString kind = found ? QString::fromLatin1(found) : QString();
 	// As judgeReactions(): notices are centred, dates have no time. A long message of the user's own
 	// is about centred too (a 370 px row: text 93-315), but its time sits right beside the bubble
