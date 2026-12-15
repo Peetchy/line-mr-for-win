@@ -299,10 +299,13 @@ def fileVersion(path):
 
 def _lineProcesses():
 	"""(lower-case image name, pid) of LINE.exe and its helper processes (started by LINE)."""
+	# tasklist writes in the console's code page, also the names of other programs. Python 3.15
+	# (NVDA 2027) decodes as UTF-8 by default and fails on them. The names looked for are ASCII.
 	out = subprocess.run(
 		["tasklist", "/FO", "CSV", "/NH"],
 		capture_output=True,
-		text=True,
+		encoding="ascii",
+		errors="replace",
 		creationflags=subprocess.CREATE_NO_WINDOW,
 	).stdout
 	found = []
