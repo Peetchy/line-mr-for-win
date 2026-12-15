@@ -45,10 +45,12 @@ def _updating():
 
 def _runningLineDirs():
 	try:
+		# ASCII as in bridge.py: when LINE is not running, tasklist says so in Windows' language and code page.
 		out = subprocess.run(
 			["tasklist", "/FO", "CSV", "/NH", "/FI", "IMAGENAME eq LINE.exe"],
 			capture_output=True,
-			text=True,
+			encoding="ascii",
+			errors="replace",
 			creationflags=subprocess.CREATE_NO_WINDOW,
 		).stdout
 	except OSError:
