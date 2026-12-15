@@ -96,36 +96,72 @@ bool installCopy(const QString &source, const QString &target)
 	return true;
 }
 
-void syncCallBridges()
+// The folder the helpers' Qt is told about (QT_PLUGIN_PATH); the bridge is in its platformthemes.
+QString helperPluginDir()
 {
-	static const QString self = selfPath();
-	static const QByteArray selfHash = fileHash(self);
-	// Gone from LINE's folder (add-on removed, bridge disconnected): this LINE runs on until it quits.
-	if (self.isEmpty() || selfHash.isEmpty() || !QFile::exists(self))
-		return;
+	return bridgeDirectory() + QStringLiteral("helper-plugins");
+}
+
+// Copies of earlier builds inside the helpers' own folders: LINE 26.7 takes them for a damaged
+// install (see call_install.h). A copy a running helper has loaded is moved aside (Windows lets a
+// loaded DLL be renamed) and removed once that helper has quit; an emptied platformthemes folder
+// goes too (LINE ships none there).
+void removeCopiesFromHelperFolders()
+{
 	for (const QLatin1StringView helper : kHelpers) {
-		const QString exe = helper + QStringLiteral(".exe");
 		for (const QString &root : helperRoots(helper)) {
 			const QDir rootDir(root);
 			const QStringList versions = rootDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
 			for (const QString &version : versions) {
-				QDir dir(rootDir.filePath(version));
-				if (!dir.exists(exe))
+				const QString themes = rootDir.filePath(version + QStringLiteral("/platformthemes"));
+				QDir themesDir(themes);
+				if (!themesDir.exists())
 					continue;
-				const QString themes = dir.filePath(QStringLiteral("platformthemes"));
-				QDir().mkpath(themes);
-				const QDir themesDir(themes);
 				removeOldCopies(themesDir);
-				const QString target = themesDir.filePath(kDllName);
-				if (QFileInfo(target).size() == QFileInfo(self).size() && fileHash(target) == selfHash)
-					continue;
-				const bool existed = QFile::exists(target);
-				if (installCopy(self, target))
-					a11yLog("[call] %s the bridge for %s %s (takes effect when it next starts)",
-					        existed ? "updated" : "installed", qUtf8Printable(QString(helper)), qUtf8Printable(version));
+				const QString copy = themesDir.filePath(kDllName);
+				if (QFile::exists(copy) && !QFile::remove(copy))
+					QFile::rename(copy, copy + QStringLiteral(".old") + QString::number(QDateTime::currentMSecsSinceEpoch()));
+				if (themesDir.isEmpty() && QDir(rootDir.filePath(version)).rmdir(QStringLiteral("platformthemes")))
+					a11yLog("[call] removed the bridge from %s %s (LINE checks that folder)",
+					        qUtf8Printable(QString(helper)), qUtf8Printable(version));
 			}
 		}
 	}
+}
+
+void syncCallBridges()
+{
+	static const QString self = selfPath();
+	static const QByteArray selfHash = fileHash(self);
+	removeCopiesFromHelperFolders();
+	// Gone from LINE's folder (add-on removed, bridge disconnected): this LINE runs on until it quits.
+	if (self.isEmpty() || selfHash.isEmpty() || !QFile::exists(self))
+		return;
+	const QString themes = helperPluginDir() + QStringLiteral("/platformthemes");
+	QDir().mkpath(themes);
+	const QDir themesDir(themes);
+	removeOldCopies(themesDir);
+	const QString target = themesDir.filePath(kDllName);
+	if (QFileInfo(target).size() == QFileInfo(self).size() && fileHash(target) == selfHash)
+		return;
+	const bool existed = QFile::exists(target);
+	if (installCopy(self, target))
+		a11yLog("[call] %s the bridge for LINE's helper processes in %s (takes effect when each next starts)",
+		        existed ? "updated" : "installed", qUtf8Printable(themes));
+}
+
+// LINE starts its helpers with its own environment: their Qt looks for plugins there too.
+void pointHelpersAtBridge()
+{
+	const QString dir = QDir::toNativeSeparators(helperPluginDir());
+	QString path = qEnvironmentVariable("QT_PLUGIN_PATH");
+	if (path.split(u';', Qt::SkipEmptyParts).contains(dir, Qt::CaseInsensitive))
+		return;
+	path = path.isEmpty() ? dir : dir + u';' + path;
+	if (SetEnvironmentVariableW(L"QT_PLUGIN_PATH", reinterpret_cast<const wchar_t *>(path.utf16())))
+		a11yLog("[call] helper processes LINE starts will load the bridge from %s", qUtf8Printable(dir));
+	else
+		a11yLog("[call] could not set QT_PLUGIN_PATH (error %lu)", GetLastError());
 }
 
 } // namespace
@@ -133,6 +169,7 @@ void syncCallBridges()
 void startCallBridgeSync(QObject *parent)
 {
 	syncCallBridges();
+	pointHelpersAtBridge();
 	auto *timer = new QTimer(parent);
 	QObject::connect(timer, &QTimer::timeout, timer, [] { syncCallBridges(); });
 	timer->start(kSyncIntervalMs);

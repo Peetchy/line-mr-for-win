@@ -141,6 +141,12 @@ def _removeFromFolder(folder):
 			except OSError:
 				# LINE installed for all users (Program Files) needs administrator rights.
 				log.error("LINE MR: could not remove %s: %s", path, e)
+	try:
+		# LINE ships no platformthemes folder; LINE 26.7 reinstalls a helper whose folder holds one.
+		if not os.listdir(folder):
+			os.rmdir(folder)
+	except OSError:
+		pass
 	return left
 
 
@@ -152,7 +158,9 @@ def _cleanUpAtSignIn(folders, data):
 		return
 	script = os.path.join(temp, "lineMR-cleanup.cmd")
 	lines = ["@echo off"]
-	lines += ['del /f /q "%s"' % os.path.join(folder, DLL_NAME + ".old*") for folder in folders]
+	for folder in folders:
+		lines.append('del /f /q "%s"' % os.path.join(folder, DLL_NAME + ".old*"))
+		lines.append('rmdir "%s" 2>nul' % folder)
 	if data:
 		lines.append('rmdir /s /q "%s"' % data)
 	lines.append('del /f /q "%~f0"')

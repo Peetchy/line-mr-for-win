@@ -1,5 +1,13 @@
 # What's new in LINE MR
 
+## Version 0.6.4
+
+- Photos and videos with LINE 26.7: they often did not open, and LINE showed "Downloading the photo viewer plugin" or "Could not download the plugin" again and again. LINE 26.7 checks the folders of its photo viewer and call programs and installs them again when they hold any other file, and LINE MR had put its bridge there. LINE MR now keeps the bridge for those programs in its own folder (%LOCALAPPDATA%\LineMR) and removes the old copies. LINE may download its viewer once more after this update.
+- Files (Word, PDF, ...): Enter on a file you downloaded before and then moved or deleted downloads it again and opens it. Before, the first Enter did nothing.
+- Long messages in LINE in Simplified Chinese: Enter opens "See more" (显示更多) again. LINE MR now takes LINE's own word for it in every language.
+- Full text of long messages: the empty lines between paragraphs are kept (NVDA says "blank"). In Thai LINE they were often lost when the message had many of them, and paragraphs ran together.
+- File messages in LINE 26.7 are recognised by their size again (LINE draws "Size 13KB" in two parts).
+
 ## Version 0.6.3
 
 - Links in messages (#32): Enter or Space now opens the whole address as LINE has it, also for long addresses LINE wraps over several lines (Google Drive links opened a cut address before) and for messages taller than the window. A message with more than one link shows a menu of its links: choose one with the arrows and Enter, or press its number.

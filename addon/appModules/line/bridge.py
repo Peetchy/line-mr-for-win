@@ -377,30 +377,67 @@ def _helperRoots(helper, directory=None):
 	return unique
 
 
-def _helperDllPaths(helper, directory=None):
-	"""Bridge locations for each installed version of a helper process."""
-	paths = []
+def _helperVersions(helper, directory=None):
+	"""Folders of each installed version of a helper process."""
+	folders = []
 	for root in _helperRoots(helper, directory):
 		try:
 			versions = os.listdir(root)
 		except OSError:
 			continue
-		paths.extend(
-			os.path.join(root, v, "platformthemes", DLL_NAME)
-			for v in versions
-			if os.path.isfile(os.path.join(root, v, helper + ".exe"))
+		folders.extend(
+			os.path.join(root, v) for v in versions if os.path.isfile(os.path.join(root, v, helper + ".exe"))
 		)
-	return paths
+	return folders
 
 
-def callDllPaths(directory=None):
-	"""Bridge locations for each installed LineCall.exe version."""
-	return _helperDllPaths("LineCall", directory)
+def callVersions(directory=None):
+	"""Folders of each installed LineCall.exe version."""
+	return _helperVersions("LineCall", directory)
 
 
-def helperDllPaths(directory=None):
-	"""Bridge locations for every helper process (calls, photo and video viewer)."""
-	return [p for helper in HELPERS for p in _helperDllPaths(helper, directory)]
+def helperDllPath():
+	"""The bridge LINE's helper processes (calls, photo and video viewer) load. The bridge in LINE.exe
+	points QT_PLUGIN_PATH at its folder; the helpers inherit LINE's environment. Never in the helpers'
+	own folders: LINE 26.7 installs a helper again when its folder holds files its manifest does not
+	list (photos and videos then did not open)."""
+	return os.path.join(bridgeDataDir(), "helper-plugins", "platformthemes", DLL_NAME)
+
+
+def _oldHelperCopies(directory=None):
+	"""platformthemes folders that earlier versions put into the helpers' own folders."""
+	folders = []
+	for helper in HELPERS:
+		for root in _helperRoots(helper, directory):
+			try:
+				versions = os.listdir(root)
+			except OSError:
+				continue
+			folders.extend(
+				os.path.join(root, v, "platformthemes")
+				for v in versions
+				if os.path.isdir(os.path.join(root, v, "platformthemes"))
+			)
+	return folders
+
+
+def removeOldHelperCopies(directory=None):
+	"""Removes the bridge from the helpers' own folders (a copy a running helper has loaded is moved
+	aside and removed later), and the platformthemes folder once it is empty."""
+	for folder in _oldHelperCopies(directory):
+		_removeOldCopies(folder)
+		target = os.path.join(folder, DLL_NAME)
+		try:
+			if os.path.exists(target):
+				try:
+					os.remove(target)
+				except OSError:
+					os.replace(target, "%s.old%d" % (target, int(time.time() * 1000)))
+			if not os.listdir(folder):
+				os.rmdir(folder)
+				log.info("LINE MR: removed the bridge from %s (LINE checks that folder)", os.path.dirname(folder))
+		except OSError:
+			log.error("LINE MR: could not remove the bridge from %s", folder, exc_info=True)
 
 
 def lineQtVersion(directory):
@@ -501,28 +538,24 @@ def _removeOldCopies(directory):
 
 
 def repairHelperBridges():
-	"""Installs the bundled bridge next to every helper process (LineCall.exe, LineMediaPlayer.exe)
-	that lacks it or has another build.
-
-	LINE downloads its helpers after it was installed and updates them into new version folders, so
-	they can be missing when the bridge was installed. No restart is needed: a running helper picks
+	"""Keeps the helper processes' bridge (helperDllPath()) the bundled build and removes the copies
+	earlier versions put into the helpers' own folders. No restart is needed: a running helper picks
 	the new bridge up when it next starts. Returns the paths that were (re)installed.
 	"""
 	if not os.path.isfile(BUNDLED_DLL) or disconnected():
 		return []
-	done = []
-	for target in helperDllPaths():
-		_removeOldCopies(os.path.dirname(target))
-		try:
-			if os.path.isfile(target) and _sameFile(BUNDLED_DLL, target):
-				continue
-			_replaceFile(BUNDLED_DLL, target)
-		except OSError:
-			log.error("LINE MR: could not install the bridge to %s", target, exc_info=True)
-			continue
-		log.info("LINE MR: installed bridge to %s", target)
-		done.append(target)
-	return done
+	removeOldHelperCopies()
+	target = helperDllPath()
+	_removeOldCopies(os.path.dirname(target))
+	try:
+		if os.path.isfile(target) and _sameFile(BUNDLED_DLL, target):
+			return []
+		_replaceFile(BUNDLED_DLL, target)
+	except OSError:
+		log.error("LINE MR: could not install the bridge to %s", target, exc_info=True)
+		return []
+	log.info("LINE MR: installed bridge to %s", target)
+	return [target]
 
 
 def _callPids():
@@ -530,13 +563,13 @@ def _callPids():
 
 
 def callStatus():
-	paths = callDllPaths()
-	if not paths:
+	if not callVersions():
 		return CallStatus.NO_CALL
 	pids = _callPids()
 	if pids:
 		return CallStatus.RUNNING if all(bridgeLoaded(pid) for pid in pids) else CallStatus.NOT_LOADED
-	if os.path.isfile(BUNDLED_DLL) and all(os.path.isfile(p) and _sameFile(BUNDLED_DLL, p) for p in paths):
+	target = helperDllPath()
+	if os.path.isfile(BUNDLED_DLL) and os.path.isfile(target) and _sameFile(BUNDLED_DLL, target):
 		return CallStatus.READY
 	return CallStatus.MISSING
 
@@ -810,12 +843,7 @@ def _installAndRestart():
 		failure = _("Could not install the LINE MR bridge to {path}.\n{error}").format(path=target, error=error)
 	else:
 		log.info("LINE MR: installed bridge to %s", target)
-	for helperTarget in helperDllPaths(directory):
-		helperError = _copyBridge(helperTarget)
-		if helperError is None:
-			log.info("LINE MR: installed bridge to %s", helperTarget)
-		else:
-			log.error("LINE MR: could not install the bridge to %s: %s", helperTarget, helperError)
+	repairHelperBridges()
 	launcher = _launcher(directory)
 	if launcher:
 		subprocess.Popen([launcher], cwd=os.path.dirname(launcher), close_fds=True)
@@ -868,7 +896,8 @@ def _disconnectAndRestart():
 	except OSError:
 		pass
 	failed = []
-	for target in [installedDllPath(directory)] + helperDllPaths(directory):
+	removeOldHelperCopies(directory)
+	for target in [installedDllPath(directory), helperDllPath()]:
 		error = _removeBridge(target)
 		if error is None:
 			log.info("LINE MR: removed the bridge from %s", target)
@@ -1086,15 +1115,15 @@ def diagnostics(pid=None):
 	lines += [
 		"LINE language: %s" % _lineLanguage(),
 		"Status: %s" % status(pid).value,
-		"Calls: %s (%s)" % (callStatus().value, ", ".join(os.path.basename(os.path.dirname(os.path.dirname(p))) for p in callDllPaths()) or "none"),
-		"Media player: %s" % (
-			", ".join(
-				"%s %s" % (
-					os.path.basename(os.path.dirname(os.path.dirname(p))),
-					"current" if os.path.isfile(p) and os.path.isfile(BUNDLED_DLL) and _sameFile(BUNDLED_DLL, p) else "missing or different",
-				)
-				for p in _helperDllPaths("LineMediaPlayer")
-			) or "none"
+		"Calls: %s (%s)" % (callStatus().value, ", ".join(os.path.basename(p) for p in callVersions()) or "none"),
+		"Media player: %s" % (", ".join(os.path.basename(p) for p in _helperVersions("LineMediaPlayer")) or "none"),
+		"Helper bridge: %s" % (
+			"same as the add-on's" if os.path.isfile(helperDllPath()) and os.path.isfile(BUNDLED_DLL)
+			and _sameFile(BUNDLED_DLL, helperDllPath())
+			else ("present, different" if os.path.isfile(helperDllPath()) else "missing")
+		),
+		"Bridge copies in helper folders: %s" % (
+			", ".join(os.path.basename(os.path.dirname(p)) for p in _oldHelperCopies()) or "none"
 		),
 		"Safe mode: %s" % ("yes" if inSafeMode() else "no"),
 		"LINE processes: %s" % (

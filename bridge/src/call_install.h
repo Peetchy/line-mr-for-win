@@ -2,10 +2,14 @@
 // (Data\plugin\LineCall\<version>\LineCall.exe) and the photo / video viewer
 // (Data\plugin\LineMediaPlayer\<version>\LineMediaPlayer.exe).
 //
-// LINE downloads them some time after it was installed and puts updates into new version folders
-// while it runs, so the add-on, which installs the bridge when LINE starts, can miss them: their
-// windows then have no bridge. The bridge in LINE.exe copies itself next to every helper that lacks
-// it or has another build: at start-up (LINE starts its helpers about 10 s later) and every 30 s.
+// LINE 26.7 checks those folders against a signed manifest (.manifest\manifest.json) before it starts
+// a helper and installs the helper again into a new folder (<version>_<n>) when the folder holds
+// anything else, such as platformthemes\line_a11y.dll (seen 2026-12-15): photos and videos then did
+// not open ("downloading the viewer plugin", sometimes "could not download the plugin"). So the bridge
+// stays out of those folders. The bridge in LINE.exe keeps a copy of itself in
+// %LOCALAPPDATA%\LineMR\helper-plugins\platformthemes and points QT_PLUGIN_PATH there; the helpers
+// LINE starts inherit LINE's environment and their Qt loads the bridge from there. Copies earlier
+// builds put into the helpers' folders are removed. At start-up and every 30 s.
 
 #pragma once
 

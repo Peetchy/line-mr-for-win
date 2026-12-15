@@ -7,6 +7,7 @@
 #include "a11y_log.h"
 #include "file_dialog_fill.h"
 #include "line_introspect.h"
+#include "line_strings.h"
 #include "voice_bubble.h"
 #include "message_direction.h"
 #include "message_links.h"
@@ -304,6 +305,31 @@ bool isFileSize(const QString &text)
 	static const QRegularExpression pattern(QStringLiteral("^(ขนาด|Size|サイズ|大小|文件大小|檔案大小)\\s*[:：]?\\s*[\\d.,]+\\s*(B|KB|MB|GB)$"),
 	                                        QRegularExpression::CaseInsensitiveOption);
 	return pattern.match(text.trimmed()).hasMatch();
+}
+
+// A file size among what a row drew. LINE 26.7 draws it in two pieces, "ขนาด 13" and "KB" (seen
+// 2026-12-15): a piece is also tried with the one that continues it on the same baseline.
+bool drawsFileSize(const CaptureResult &cap, QRectF *where = nullptr)
+{
+	for (const CapturedText &it : cap.items) {
+		QString text = cleanText(it.text);
+		qreal width = it.width;
+		bool found = isFileSize(text);
+		for (const CapturedText &next : cap.items) {
+			if (found)
+				break;
+			if (&next != &it && qAbs(next.pos.y() - it.pos.y()) < 1 && qAbs(next.pos.x() - (it.pos.x() + it.width)) < 4) {
+				found = isFileSize(text + cleanText(next.text));
+				width = next.pos.x() + next.width - it.pos.x();
+			}
+		}
+		if (found) {
+			if (where)
+				*where = QRectF(it.pos - QPointF(0, 4), QSizeF(qMax<qreal>(width, 1), 1));
+			return true;
+		}
+	}
+	return false;
 }
 
 // Reactions given to a message: small round faces LINE draws just under its bubble or picture.
@@ -655,14 +681,8 @@ QPointF kindContentPoint(const CaptureResult &cap, const QRect &rowRect, const c
 				break;
 			}
 		}
-		if (mark.isEmpty()) {
-			for (const CapturedText &it : cap.items) {
-				if (isFileSize(cleanText(it.text))) {
-					mark = QRectF(it.pos - QPointF(0, 4), QSizeF(qMax<qreal>(it.width, 1), 1));
-					break;
-				}
-			}
-		}
+		if (mark.isEmpty())
+			drawsFileSize(cap, &mark);
 		if (mark.isEmpty())
 			return QPointF();
 		// The smallest bubble around it (not the row's background).
@@ -978,7 +998,7 @@ QString paintedRowText(QWidget *viewport, const QRect &rowRect, bool messages, b
 	qreal maxRight = 0;
 	qreal lastX = -1000;
 	bool photoMenu = false;
-	bool fileSize = false;
+	bool fileSize = drawsFileSize(cap);
 	qreal timeRight = -1; // where the leftmost time or receipt ends
 	QStringList contentLines;
 	// Received group messages start with the sender's name, beside the avatar at the top.
@@ -2806,12 +2826,18 @@ bool LineAccessibleList::openCursorRow(bool newWindow)
 
 bool LineAccessibleList::openSeeMore()
 {
-	// LINE's link under a long message, in the languages LINE offers.
+	// LINE's link under a long message, in the languages LINE offers. LINE's own text comes first
+	// (XLT ChatMsgTextSeeAll; seen 2026-12-14 in 26.7: ดูเพิ่มเติม / See more / もっと見る / 显示更多 /
+	// 顯示更多): Simplified Chinese was missing from the list, and Enter did nothing there.
 	static const QStringList kSeeMore = { QStringLiteral("ดูเพิ่มเติม"), QStringLiteral("See more"),
 		                                  QStringLiteral("Read more"), QStringLiteral("もっと見る"),
-		                                  QStringLiteral("続きを読む"), QStringLiteral("查看更多"),
-		                                  QStringLiteral("查看全文"), QStringLiteral("顯示更多"),
-		                                  QStringLiteral("查看更多內容"), QStringLiteral("Lihat selengkapnya") };
+		                                  QStringLiteral("続きを読む"), QStringLiteral("显示更多"),
+		                                  QStringLiteral("查看更多"), QStringLiteral("查看全文"),
+		                                  QStringLiteral("顯示更多"), QStringLiteral("查看更多內容"),
+		                                  QStringLiteral("Lihat selengkapnya") };
+	QStringList seeMore = kSeeMore;
+	if (const QString own = lineText("ChatMsgTextSeeAll").trimmed(); !own.isEmpty() && !seeMore.contains(own))
+		seeMore.prepend(own);
 	QAbstractItemView *v = view();
 	const int row = cursorRow();
 	if (!v || !v->model() || row < 0)
@@ -2823,8 +2849,8 @@ bool LineAccessibleList::openSeeMore()
 	if (cap.skipped)
 		return false;
 	// The link alone, or with LINE's ellipsis / arrow drawn in the same run ("... ดูเพิ่มเติม").
-	auto isSeeMore = [](const QString &text) {
-		for (const QString &word : kSeeMore) {
+	auto isSeeMore = [&seeMore](const QString &text) {
+		for (const QString &word : std::as_const(seeMore)) {
 			if (text == word || (text.size() <= word.size() + 5 && (text.endsWith(word) || text.startsWith(word))))
 				return true;
 		}
@@ -2931,6 +2957,63 @@ bool LineAccessibleList::openLink()
 	return true;
 }
 
+namespace {
+const QStringList &openFolderLabels()
+{
+	// LINE's own text first (XLT ChatLabelOpenFolder: also the link under a downloaded file's bubble).
+	static const QStringList labels = [] {
+		QStringList list = { QStringLiteral("Open folder"), QStringLiteral("เปิดโฟลเดอร์"), QStringLiteral("フォルダを開く"),
+			                 QStringLiteral("フォルダーを開く"), QStringLiteral("打开文件夹"), QStringLiteral("開啟資料夾"),
+			                 QStringLiteral("打開資料夾") };
+		if (const QString own = lineText("ChatLabelOpenFolder").trimmed(); !own.isEmpty() && !list.contains(own))
+			list.prepend(own);
+		return list;
+	}();
+	return labels;
+}
+
+// A file message LINE marks as downloaded draws "Open folder" under its bubble.
+bool drawsOpenFolder(const CaptureResult &cap)
+{
+	for (const CapturedText &it : cap.items) {
+		const QString text = cleanText(it.text).trimmed();
+		for (const QString &label : openFolderLabels()) {
+			if (text.startsWith(label))
+				return true;
+		}
+	}
+	return false;
+}
+
+// A downloaded file whose copy was moved or deleted (user report 2026-12-15: "Word files cannot be
+// downloaded"): LINE's first click only notices the copy is gone, draws the file as not downloaded
+// (no "Open folder") and opens nothing; its second click downloads it. A mouse user clicks again: so
+// does the bridge, once, when "Open folder" was drawn before the click and is gone after it.
+void clickAgainIfCopyGone(QAbstractItemView *v, const QPersistentModelIndex &index, QPointF local, int attempt = 0)
+{
+	QTimer::singleShot(attempt ? 400 : 700, v, [view = QPointer<QAbstractItemView>(v), index, local, attempt] {
+		if (!view || !index.isValid() || index.model() != view->model()
+		    || QGuiApplication::applicationState() != Qt::ApplicationActive)
+			return; // the file opened in its program
+		const CaptureResult cap = captureRegionText(view->viewport(), view->visualRect(index));
+		if (cap.skipped) {
+			if (attempt < 3)
+				clickAgainIfCopyGone(view, index, local, attempt + 1);
+			return;
+		}
+		if (drawsOpenFolder(cap))
+			return;
+		a11yLog("[keyboard] File in message row %d: LINE found its downloaded copy gone; clicking again to download it",
+		        index.row());
+		QWidget *viewport = view->viewport();
+		QMouseEvent move(QEvent::MouseMove, local, viewport->mapTo(viewport->window(), local),
+		                 viewport->mapToGlobal(local), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+		QCoreApplication::sendEvent(viewport, &move);
+		sendClick(viewport, local);
+	});
+}
+} // namespace
+
 bool LineAccessibleList::openMessageContent()
 {
 	QAbstractItemView *v = view();
@@ -2943,9 +3026,7 @@ bool LineAccessibleList::openMessageContent()
 	const CaptureResult cap = captureRegionText(v->viewport(), r);
 	if (cap.skipped)
 		return false;
-	bool fileSize = false;
-	for (const CapturedText &it : cap.items)
-		fileSize = fileSize || isFileSize(cleanText(it.text));
+	const bool fileSize = drawsFileSize(cap);
 	QRectF bubble;
 	const char *kind = messageKindOf(idx, cap, r, fileSize, &bubble);
 	if (!kind) {
@@ -3040,6 +3121,8 @@ bool LineAccessibleList::openMessageContent()
 	QCoreApplication::sendEvent(viewport, &move);
 	if (viewport)
 		sendClick(viewport, local);
+	if (viewport && qstrcmp(kind, "File") == 0 && drawsOpenFolder(cap))
+		clickAgainIfCopyGone(v, QPersistentModelIndex(idx), local);
 	return true;
 }
 
@@ -3394,7 +3477,7 @@ void judgeReactions(ProfileOffer &offer, QAbstractItemView *view, const QRect &r
 	// The time (and what the row is) from the row as it is; LINE replaces the time with the
 	// button while the mouse is over the message, and draws the button a moment later (see also
 	// addProfileMenuItem(), which looks again).
-	bool fileSize = false, time = false;
+	bool fileSize = drawsFileSize(first), time = false;
 	qreal minX = r.width(), maxRight = 0, timeLeft = r.width(), timeRight = -1;
 	for (const CapturedText &it : first.items) {
 		const QString t = cleanText(it.text);
@@ -3453,9 +3536,7 @@ bool LineAccessibleList::openRowMenu()
 	g_profileOffer.view = v;
 	g_profileOffer.index = idx;
 	g_profileOffer.side = rowSide(cap, r);
-	bool fileSize = false;
-	for (const CapturedText &it : cap.items)
-		fileSize = fileSize || isFileSize(cleanText(it.text));
+	const bool fileSize = drawsFileSize(cap);
 	QRectF bubble;
 	const char *kind = messageKindOf(idx, cap, r, fileSize, &bubble);
 	g_profileOffer.voice = kind && qstrcmp(kind, "Voice message") == 0;
@@ -4127,7 +4208,7 @@ bool LineAccessibleList::saveMessage()
 		requestSave(QStringLiteral("busy"), QString());
 		return true;
 	}
-	bool fileSize = false, time = false;
+	bool fileSize = drawsFileSize(cap), time = false;
 	qreal minX = r.width(), maxRight = 0, timeLeft = r.width(), timeRight = -1;
 	for (const CapturedText &it : cap.items) {
 		const QString t = cleanText(it.text);
@@ -4296,15 +4377,6 @@ QPersistentModelIndex g_openFolderReturnTo;
 QPointer<QWidget> g_openFolderFocus;
 // A pinned reading cursor the Open folder press moved to the message (put back afterwards).
 QPersistentModelIndex g_openFolderCursor;
-
-const QStringList &openFolderLabels()
-{
-	// Only the Thai one seen.
-	static const QStringList labels = { QStringLiteral("Open folder"), QStringLiteral("เปิดโฟลเดอร์"), QStringLiteral("フォルダを開く"),
-		                                QStringLiteral("フォルダーを開く"), QStringLiteral("打开文件夹"), QStringLiteral("開啟資料夾"),
-		                                QStringLiteral("打開資料夾") };
-	return labels;
-}
 
 bool savedFileGone(const QModelIndex &index)
 {

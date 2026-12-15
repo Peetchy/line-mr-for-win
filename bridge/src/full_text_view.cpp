@@ -85,7 +85,17 @@ QList<TextLine> paintedLines(QAbstractItemView *view, bool *skipped, qreal *rowW
 		return merged;
 	QList<qreal> sorted = gaps;
 	std::sort(sorted.begin(), sorted.end());
-	*lineSpacing = sorted[sorted.size() / 2];
+	// The spacing of wrapped lines: a low value, not the median. A text with an empty line between
+	// its paragraphs has more of those double gaps than single ones when its lines are long (Thai
+	// LINE, 2026-12-15: 81 gaps of 36 px, 54 of 18): the median was 36 and no paragraph was found,
+	// while the same message in LINE set to Chinese (other font, more lines) got all 81.
+	*lineSpacing = sorted[sorted.size() / 10];
+	if (QFile::exists(bridgeDirectory() + QStringLiteral("fulltext-debug"))) {
+		for (qsizetype i = 0; i < merged.size(); ++i)
+			a11yLog("[fulltext] drawn %d: y %.1f x %.1f-%.1f gap %.1f, %d chars, font %s %.1f", int(i), merged[i].y,
+			        merged[i].x, merged[i].right, i ? gaps[i - 1] : 0.0, int(merged[i].text.size()),
+			        qUtf8Printable(merged[i].font.family()), merged[i].font.pointSizeF());
+	}
 	QList<TextLine> out;
 	for (qsizetype i = 0; i < merged.size(); ++i) {
 		if (i > 0 && *lineSpacing > 0 && gaps[i - 1] > *lineSpacing * 1.7)
